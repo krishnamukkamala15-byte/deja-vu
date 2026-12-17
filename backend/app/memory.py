@@ -24,24 +24,26 @@ from app.models import (
 _INCIDENT_ID_RE = re.compile(r"\b(INC-[A-Z0-9]+(?:-[A-Z0-9]+)*)\b")
 _TOKEN_RE = re.compile(r"[a-z0-9][a-z0-9_-]*")
 _GENERIC_ALERT_WORDS = {
-    "about", "activity", "after", "alert", "alerts", "also", "and", "anomalous",
-    "attempt", "attempts", "blocked", "check", "client", "clients", "code",
-    "command", "commands", "confirmed", "connection", "connections", "could",
-    "critical", "data", "detected", "during", "error", "errors", "event",
-    "events", "expected", "external", "failed", "failure", "failures", "for",
-    "from", "high", "host", "hosts", "inbound", "incident", "incidents",
-    "info", "internal", "into", "issue", "issues", "large", "last", "logs",
-    "low", "medium", "minute", "minutes", "miss", "more", "most", "multiple",
-    "new", "not", "observed", "off", "one", "only", "other", "outbound",
-    "over", "port", "possible", "prod", "rate", "recent", "repeated",
-    "request", "requests", "root", "server", "servers", "service", "services",
-    "session", "sessions", "several", "should", "since", "some", "spike",
-    "spikes", "status", "sudden", "suspicious", "system", "that", "the",
-    "their", "them", "then", "there", "these", "this", "those", "time",
-    "traffic", "two", "unexpected", "unknown", "user", "users", "using",
-    "warning", "was", "were", "what", "when", "where", "which", "while",
-    "with", "without", "zero",
+    "about", "account", "accounts", "activity", "after", "alert", "alerts",
+    "also", "and", "anomalous", "attempt", "attempts", "auth", "blocked",
+    "check", "client", "clients", "code", "command", "commands", "confirmed",
+    "connection", "connections", "could", "critical", "data", "detected",
+    "during", "endpoint", "endpoints", "error", "errors", "event", "events",
+    "expected", "external", "failed", "failure", "failures", "for", "from",
+    "high", "host", "hosts", "inbound", "incident", "incidents", "info",
+    "internal", "into", "ip", "ips", "issue", "issues", "large", "last",
+    "login", "logins", "logs", "low", "medium", "minute", "minutes", "miss",
+    "more", "most", "multiple", "network", "new", "not", "observed", "off",
+    "one", "only", "other", "outbound", "over", "port", "possible", "prod",
+    "rate", "recent", "repeated", "request", "requests", "root", "server",
+    "servers", "service", "services", "session", "sessions", "several",
+    "should", "since", "some", "spike", "spikes", "status", "sudden",
+    "suspicious", "system", "that", "the", "their", "them", "then", "there",
+    "these", "this", "those", "time", "traffic", "two", "unexpected",
+    "unknown", "user", "users", "using", "warning", "was", "were", "what",
+    "when", "where", "which", "while", "with", "without", "zero",
 }
+_KNOWN_PORTS_OR_STATUS = {"22", "80", "443", "401", "429", "500", "502", "503", "504", "3306", "3333", "5432", "6379"}
 _OUTCOME_BY_TAG = {
     "resolved": "Resolved",
     "failed": "Failed",
@@ -442,6 +444,8 @@ def _extract_domain_terms(text: str) -> set[str]:
         if "-" in token:
             candidates.extend(token.split("-"))
         for part in candidates:
+            if part.isdigit() and len(part) < 4 and part not in _KNOWN_PORTS_OR_STATUS:
+                continue
             if part == "s3" or (len(part) >= 3 and part not in _GENERIC_ALERT_WORDS):
                 normalized = part[:-1] if len(part) > 4 and part.endswith("s") else part
                 if normalized not in _GENERIC_ALERT_WORDS:

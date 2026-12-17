@@ -106,3 +106,80 @@ def test_feedback_recording_generates_unique_id_and_triggers_deterministic_warni
         assert triage_off.json()["failed_before_warnings"] == []
     finally:
         app.dependency_overrides.clear()
+
+
+def test_ssh_alert_includes_inc001_excludes_inc012_and_unrelated_failed_warnings() -> None:
+    from app.models import RecalledMemory
+    from tests.test_stage2 import RecordingMemoryService
+
+    settings = _make_settings()
+    recalled = [
+        RecalledMemory(
+            id="m-001",
+            text="SSH Brute Force on bastion-prod-01 with 4,200 failed login attempts.",
+            type="world",
+            document_id="INC-001",
+            tags=["incident:INC-001", "outcome:resolved", "service:bastion-prod-01", "severity:high"],
+            metadata={
+                "incident_id": "INC-001",
+                "service": "bastion-prod-01",
+                "severity": "high",
+                "outcome": "Resolved",
+                "title": "SSH Brute Force on bastion-prod-01",
+                "action_taken": "Enabled Fail2Ban SSH jail and restricted port 22.",
+            },
+        ),
+        RecalledMemory(
+            id="m-005",
+            text="Credential stuffing botnet attack on api-gateway login endpoint.",
+            type="world",
+            document_id="INC-005",
+            tags=["incident:INC-005", "outcome:failed", "service:api-gateway", "severity:high"],
+            metadata={
+                "incident_id": "INC-005",
+                "service": "api-gateway",
+                "severity": "high",
+                "outcome": "Failed",
+                "title": "Credential Stuffing Flood on api-gateway",
+                "action_taken": "Disabled WAF rate-limit rule globally.",
+            },
+        ),
+        RecalledMemory(
+            id="m-012",
+            text="Impossible travel login for finance-lead@company.com from Frankfurt VPN IP.",
+            type="world",
+            document_id="INC-012",
+            tags=["incident:INC-012", "outcome:false_positive", "service:okta-sso", "severity:medium"],
+            metadata={
+                "incident_id": "INC-012",
+                "service": "okta-sso",
+                "severity": "medium",
+                "outcome": "False positive",
+                "title": "Impossible Travel Login for finance-lead@company.com",
+                "action_taken": "Verified managed device certificate and VPN IP.",
+            },
+        ),
+    ]
+    mem_service = RecordingMemoryService(settings=settings, results=recalled)
+    agent = TriageAgentService(
+        settings=settings,
+        memory_service=mem_service,
+        groq_client=ForgetfulGroqClient(),
+    )
+    app.dependency_overrides[get_triage_agent] = lambda: agent
+
+    try:
+        client = TestClient(app)
+        resp = client.post(
+            "/api/triage",
+            json={"alert_text": "400 failed SSH logins from one IP", "use_memory": True},
+        )
+        assert resp.status_code == 200
+        data = resp.json()
+        recalled_ids = [inc["incident_id"] for inc in data["recalled_incidents"]]
+        assert recalled_ids == ["INC-001"]
+        assert "INC-012" not in recalled_ids
+        assert "INC-005" not in recalled_ids
+        assert data["failed_before_warnings"] == []
+    finally:
+        app.dependency_overrides.clear()
