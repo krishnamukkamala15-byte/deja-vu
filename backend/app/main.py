@@ -3,6 +3,7 @@
 from fastapi import Depends, FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 
+from app.agent import AgentServiceError, TriageAgentService
 from app.config import Settings, get_settings
 from app.memory import HindsightMemoryService, MemoryServiceError, load_incidents_dataset
 from app.models import (
@@ -13,6 +14,10 @@ from app.models import (
     RetainIncidentRequest,
     RetainIncidentResponse,
     SeedResponse,
+    TriageCompareRequest,
+    TriageCompareResponse,
+    TriageRequest,
+    TriageResponse,
 )
 
 app = FastAPI(
@@ -33,6 +38,14 @@ app.add_middleware(
 def get_memory_service(settings: Settings = Depends(get_settings)) -> HindsightMemoryService:
     """Dependency providing HindsightMemoryService."""
     return HindsightMemoryService(settings=settings)
+
+
+def get_triage_agent(
+    settings: Settings = Depends(get_settings),
+    memory_service: HindsightMemoryService = Depends(get_memory_service),
+) -> TriageAgentService:
+    """Dependency providing TriageAgentService."""
+    return TriageAgentService(settings=settings, memory_service=memory_service)
 
 
 @app.get("/health", response_model=HealthResponse)
@@ -107,4 +120,35 @@ async def recall_incidents(
             budget=payload.budget,
         )
     except MemoryServiceError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+
+@app.post("/api/triage", response_model=TriageResponse)
+async def triage_alert(
+    payload: TriageRequest,
+    agent: TriageAgentService = Depends(get_triage_agent),
+) -> TriageResponse:
+    """Triage an incoming security alert with or without Hindsight memory."""
+    try:
+        return await agent.triage(
+            alert_text=payload.alert_text,
+            use_memory=payload.use_memory,
+            bank_id=payload.bank_id,
+        )
+    except (MemoryServiceError, AgentServiceError) as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+
+@app.post("/api/triage/compare", response_model=TriageCompareResponse)
+async def compare_triage(
+    payload: TriageCompareRequest,
+    agent: TriageAgentService = Depends(get_triage_agent),
+) -> TriageCompareResponse:
+    """Compare memory-off vs memory-on triage for the same security alert."""
+    try:
+        return await agent.compare(
+            alert_text=payload.alert_text,
+            bank_id=payload.bank_id,
+        )
+    except (MemoryServiceError, AgentServiceError) as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from exc

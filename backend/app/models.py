@@ -91,3 +91,63 @@ class HealthResponse(BaseModel):
     hindsight_connected: bool
     hindsight_version: str | None = None
     hindsight_error: str | None = None
+
+
+class GroupedIncident(BaseModel):
+    """Recalled memories grouped by incident_id with cause, actions taken, and outcome."""
+
+    incident_id: str
+    title: str | None = None
+    service: str | None = None
+    severity: str | None = None
+    cause: str
+    actions_taken: str
+    outcome: str
+    relevance_rank: int
+    memory_count: int
+    memory_snippets: list[str] = Field(default_factory=list)
+
+
+class TriageRequest(BaseModel):
+    """Request payload for Stage 2 incident triage."""
+
+    alert_text: str = Field(min_length=1, max_length=4000)
+    use_memory: bool = True
+    bank_id: str | None = None
+
+
+class TriageCompareRequest(BaseModel):
+    """Request payload to run both memory-off and memory-on triage for one alert."""
+
+    alert_text: str = Field(min_length=1, max_length=4000)
+    bank_id: str | None = None
+
+
+class TriageRecommendation(BaseModel):
+    """Structured triage recommendation with validated incident citations."""
+
+    summary: str
+    recommended_actions: list[str] = Field(default_factory=list)
+    avoid_actions: list[str] = Field(default_factory=list)
+    cited_incident_ids: list[str] = Field(default_factory=list)
+    rejected_incident_ids: list[str] = Field(default_factory=list)
+    reasoning: str
+
+
+class TriageResponse(BaseModel):
+    """Response for a single triage run (with or without Hindsight memory)."""
+
+    use_memory: bool
+    alert_text: str
+    bank_id: str | None = None
+    model: str
+    recalled_incidents: list[GroupedIncident] = Field(default_factory=list)
+    recommendation: TriageRecommendation
+
+
+class TriageCompareResponse(BaseModel):
+    """Side-by-side comparison of memory-off vs memory-on triage for one alert."""
+
+    alert_text: str
+    without_memory: TriageResponse
+    with_memory: TriageResponse

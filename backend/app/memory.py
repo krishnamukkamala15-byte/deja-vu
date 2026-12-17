@@ -1,6 +1,7 @@
 """Hindsight memory service wrapper for retain, recall, and duplicate-safe seeding."""
 
 import json
+import re
 from pathlib import Path
 from typing import Any
 
@@ -8,12 +9,20 @@ from hindsight_client import Hindsight
 
 from app.config import Settings
 from app.models import (
+    GroupedIncident,
     IncidentRecord,
     RecallQueryResponse,
     RecalledMemory,
     RetainIncidentResponse,
     SeedResponse,
 )
+
+_INCIDENT_ID_RE = re.compile(r"\b(INC-\d+)\b")
+_OUTCOME_BY_TAG = {
+    "resolved": "Resolved",
+    "failed": "Failed",
+    "false_positive": "False positive",
+}
 
 BANK_MISSION = (
     "Track security incident alerts, root causes, attempted remediations, "
@@ -281,3 +290,184 @@ class HindsightMemoryService:
             raise MemoryServiceError(
                 f"Failed to recall memories from Hindsight bank '{target_bank}': {exc}"
             ) from exc
+
+
+def _extract_incident_id(memory: RecalledMemory) -> str | None:
+    """Resolve incident_id from metadata, document_id, tags, or text."""
+    meta_id = memory.metadata.get("incident_id")
+    if isinstance(meta_id, str) and meta_id.strip():
+        return meta_id.strip()
+    if memory.document_id and memory.document_id.strip():
+        return memory.document_id.strip()
+    for tag in memory.tags:
+        if tag.startswith("incident:"):
+            candidate = tag.split(":", 1)[1].strip()
+            if candidate:
+                return candidate
+    match = _INCIDENT_ID_RE.search(memory.text)
+    return match.group(1) if match else None
+
+
+def _extract_tag_value(tags: list[str], prefix: str) -> str | None:
+    """Return the value after '<prefix>:' from the first matching tag."""
+    for tag in tags:
+        if tag.startswith(f"{prefix}:"):
+            val = tag.split(":", 1)[1].strip()
+            if val:
+                return val
+    return None
+
+
+def _extract_outcome(items: list[RecalledMemory]) -> str:
+    """Extract canonical outcome ('Resolved', 'Failed', 'False positive') from a group."""
+    for item in items:
+        meta_outcome = item.metadata.get("outcome")
+        if isinstance(meta_outcome, str) and meta_outcome.strip():
+            return meta_outcome.strip()
+    for item in items:
+        tag_outcome = _extract_tag_value(item.tags, "outcome")
+        if tag_outcome:
+            return _OUTCOME_BY_TAG.get(tag_outcome.lower(), tag_outcome)
+    for item in items:
+        if item.context and item.context.startswith("security_incident:"):
+            parts = item.context.split(":", 2)
+            if len(parts) == 3 and parts[2].strip():
+                return parts[2].strip()
+    return "Unknown"
+
+
+def _clean_memory_text(text: str) -> str:
+    """Strip Hindsight temporal/location suffix (' | When: ...') for concise display."""
+    return text.split(" | When:", 1)[0].strip()
+
+
+def _extract_cause(items: list[RecalledMemory], actions_taken: str) -> str:
+    """Extract root cause from recalled memory texts in the group."""
+    for item in items:
+        for line in item.text.splitlines():
+            if line.strip().lower().startswith("root cause:"):
+                return line.split(":", 1)[1].strip()
+    for item in items:
+        if "root cause" in item.text.lower():
+            return _clean_memory_text(item.text)
+    for item in items:
+        cleaned = _clean_memory_text(item.text)
+        if cleaned and cleaned != actions_taken and item.type != "experience":
+            return cleaned
+    return "Not explicitly recalled"
+
+
+def _extract_actions_taken(items: list[RecalledMemory]) -> str:
+    """Extract remediation actions taken from metadata or recalled experience texts."""
+    for item in items:
+        action = item.metadata.get("action_taken")
+        if isinstance(action, str) and action.strip():
+            return action.strip()
+    for item in items:
+        for line in item.text.splitlines():
+            if line.strip().lower().startswith("action taken:"):
+                return line.split(":", 1)[1].strip()
+    for item in items:
+        if item.type == "experience" or "remediation" in item.text.lower():
+            return _clean_memory_text(item.text)
+    return "Not explicitly recalled"
+
+
+def _select_top_incidents(groups: list[GroupedIncident], max_incidents: int) -> list[GroupedIncident]:
+    """Keep top max_incidents while ensuring relevant Failed and False positive records are not dropped."""
+    if len(groups) <= max_incidents:
+        return groups
+
+    selected = list(groups[:max_incidents])
+    remaining = groups[max_incidents:]
+
+    def _replace_last_resolved(candidate: GroupedIncident) -> None:
+        for idx in range(len(selected) - 1, 0, -1):
+            if selected[idx].outcome not in {"Failed", "False positive"}:
+                selected[idx] = candidate
+                return
+
+    if not any(g.outcome == "Failed" for g in selected):
+        rem_failed = next((g for g in remaining if g.outcome == "Failed"), None)
+        if rem_failed is not None:
+            _replace_last_resolved(rem_failed)
+
+    if not any(g.outcome == "False positive" for g in selected):
+        rem_fp = next((g for g in remaining if g.outcome == "False positive"), None)
+        if rem_fp is not None:
+            _replace_last_resolved(rem_fp)
+
+    selected.sort(key=lambda g: g.relevance_rank)
+    return selected
+
+
+def group_recalled_memories(
+    memories: list[RecalledMemory],
+    max_incidents: int = 3,
+) -> list[GroupedIncident]:
+    """Group recalled Hindsight memories by incident_id and keep the most relevant incidents."""
+    if max_incidents <= 0:
+        return []
+
+    buckets: dict[str, tuple[int, list[RecalledMemory]]] = {}
+    for idx, memory in enumerate(memories):
+        incident_id = _extract_incident_id(memory)
+        if not incident_id:
+            continue
+        if incident_id not in buckets:
+            buckets[incident_id] = (idx + 1, [memory])
+        else:
+            buckets[incident_id][1].append(memory)
+
+    grouped: list[GroupedIncident] = []
+    for incident_id, (rank, items) in buckets.items():
+        title = next(
+            (str(it.metadata["title"]).strip() for it in items if it.metadata.get("title")),
+            None,
+        )
+        service = next(
+            (
+                str(it.metadata["service"]).strip()
+                for it in items
+                if it.metadata.get("service")
+            ),
+            None,
+        ) or next((val for it in items if (val := _extract_tag_value(it.tags, "service"))), None)
+        severity = next(
+            (
+                str(it.metadata["severity"]).strip()
+                for it in items
+                if it.metadata.get("severity")
+            ),
+            None,
+        ) or next((val for it in items if (val := _extract_tag_value(it.tags, "severity"))), None)
+
+        actions_taken = _extract_actions_taken(items)
+        cause = _extract_cause(items, actions_taken)
+        outcome = _extract_outcome(items)
+
+        snippets: list[str] = []
+        for it in items:
+            cleaned = _clean_memory_text(it.text)
+            if cleaned and cleaned not in snippets:
+                snippets.append(cleaned)
+            if len(snippets) >= 4:
+                break
+
+        grouped.append(
+            GroupedIncident(
+                incident_id=incident_id,
+                title=title,
+                service=service,
+                severity=severity,
+                cause=cause,
+                actions_taken=actions_taken,
+                outcome=outcome,
+                relevance_rank=rank,
+                memory_count=len(items),
+                memory_snippets=snippets,
+            )
+        )
+
+    grouped.sort(key=lambda g: g.relevance_rank)
+    return _select_top_incidents(grouped, max_incidents=max_incidents)
