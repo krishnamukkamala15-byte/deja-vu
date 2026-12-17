@@ -26,6 +26,12 @@ export async function fetchHealth(): Promise<HealthResponse> {
   return handleJson<HealthResponse>(resp);
 }
 
+export async function fetchStoredIncidentCount(): Promise<number> {
+  const resp = await fetch("/api/incidents");
+  const items = await handleJson<unknown[]>(resp);
+  return Array.isArray(items) ? items.length : 0;
+}
+
 export async function compareTriage(alertText: string): Promise<TriageCompareResponse> {
   const resp = await fetch("/api/triage/compare", {
     method: "POST",
