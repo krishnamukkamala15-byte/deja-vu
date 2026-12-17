@@ -134,6 +134,16 @@ class TriageRecommendation(BaseModel):
     reasoning: str
 
 
+class FailedBeforeWarning(BaseModel):
+    """Deterministic warning built in code from relevant Failed past incidents."""
+
+    incident_id: str
+    service: str | None = None
+    failed_action: str
+    cause: str
+    warning_message: str
+
+
 class TriageResponse(BaseModel):
     """Response for a single triage run (with or without Hindsight memory)."""
 
@@ -142,6 +152,7 @@ class TriageResponse(BaseModel):
     bank_id: str | None = None
     model: str
     recalled_incidents: list[GroupedIncident] = Field(default_factory=list)
+    failed_before_warnings: list[FailedBeforeWarning] = Field(default_factory=list)
     recommendation: TriageRecommendation
 
 
@@ -151,3 +162,30 @@ class TriageCompareResponse(BaseModel):
     alert_text: str
     without_memory: TriageResponse
     with_memory: TriageResponse
+
+
+class FeedbackRequest(BaseModel):
+    """Request payload to record an applied fix and outcome into Hindsight."""
+
+    alert_text: str = Field(min_length=1, max_length=4000)
+    action_taken: str = Field(min_length=1, max_length=2000)
+    outcome: OutcomeType
+    title: str | None = Field(default=None, max_length=200)
+    service: str | None = Field(default=None, max_length=100)
+    severity: SeverityType = "high"
+    root_cause: str | None = Field(default=None, max_length=2000)
+    outcome_notes: str | None = Field(default=None, max_length=2000)
+    incident_id: str | None = Field(default=None, max_length=64)
+    bank_id: str | None = None
+    timestamp: str | None = None
+
+
+class FeedbackResponse(BaseModel):
+    """Response after recording triage feedback into Hindsight."""
+
+    status: Literal["retained", "skipped_duplicate"]
+    bank_id: str
+    incident_id: str
+    outcome: OutcomeType
+    action_taken: str
+    items_count: int = 0

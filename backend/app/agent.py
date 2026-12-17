@@ -9,13 +9,14 @@ from groq import AsyncGroq
 from app.config import Settings
 from app.memory import HindsightMemoryService, group_recalled_memories
 from app.models import (
+    FailedBeforeWarning,
     GroupedIncident,
     TriageCompareResponse,
     TriageRecommendation,
     TriageResponse,
 )
 
-_INCIDENT_ID_RE = re.compile(r"\b(INC-\d+)\b")
+_INCIDENT_ID_RE = re.compile(r"\b(INC-[A-Z0-9]+(?:-[A-Z0-9]+)*)\b")
 
 
 class AgentServiceError(RuntimeError):
@@ -150,6 +151,30 @@ def _validate_citations(
     return valid, rejected
 
 
+def build_failed_before_warnings(
+    grouped_incidents: list[GroupedIncident],
+) -> list[FailedBeforeWarning]:
+    """Build deterministic 'failed before' warnings in code from relevant Failed incidents."""
+    warnings: list[FailedBeforeWarning] = []
+    for inc in grouped_incidents:
+        if inc.outcome != "Failed":
+            continue
+        service_label = inc.service or "this service"
+        warnings.append(
+            FailedBeforeWarning(
+                incident_id=inc.incident_id,
+                service=inc.service,
+                failed_action=inc.actions_taken,
+                cause=inc.cause,
+                warning_message=(
+                    f"FAILED BEFORE ({inc.incident_id}): '{inc.actions_taken}' "
+                    f"previously failed for {service_label} (Cause: {inc.cause})."
+                ),
+            )
+        )
+    return warnings
+
+
 class TriageAgentService:
     """Service orchestrating memory-off and memory-on triage via Groq."""
 
@@ -212,6 +237,7 @@ class TriageAgentService:
         parsed = _extract_raw_json(raw_content)
         allowed_ids = {inc.incident_id for inc in grouped_incidents}
         cited_ids, rejected_ids = _validate_citations(parsed, allowed_ids)
+        failed_before_warnings = build_failed_before_warnings(grouped_incidents)
 
         recommendation = TriageRecommendation(
             summary=str(parsed.get("summary", "")).strip(),
@@ -228,6 +254,7 @@ class TriageAgentService:
             bank_id=resolved_bank_id,
             model=self.settings.groq_model,
             recalled_incidents=grouped_incidents,
+            failed_before_warnings=failed_before_warnings,
             recommendation=recommendation,
         )
 

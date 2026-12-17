@@ -7,6 +7,8 @@ from app.agent import AgentServiceError, TriageAgentService
 from app.config import Settings, get_settings
 from app.memory import HindsightMemoryService, MemoryServiceError, load_incidents_dataset
 from app.models import (
+    FeedbackRequest,
+    FeedbackResponse,
     HealthResponse,
     IncidentRecord,
     RecallQueryResponse,
@@ -139,6 +141,18 @@ async def triage_alert(
         raise HTTPException(status_code=502, detail=str(exc)) from exc
 
 
+@app.post("/api/feedback", response_model=FeedbackResponse)
+async def record_feedback(
+    payload: FeedbackRequest,
+    memory_service: HindsightMemoryService = Depends(get_memory_service),
+) -> FeedbackResponse:
+    """Record an applied fix and outcome (Resolved, Failed, False positive) into Hindsight."""
+    try:
+        return await memory_service.record_feedback(payload)
+    except MemoryServiceError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+
 @app.post("/api/triage/compare", response_model=TriageCompareResponse)
 async def compare_triage(
     payload: TriageCompareRequest,
@@ -151,4 +165,16 @@ async def compare_triage(
             bank_id=payload.bank_id,
         )
     except (MemoryServiceError, AgentServiceError) as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+
+@app.post("/api/feedback", response_model=FeedbackResponse)
+async def record_feedback(
+    payload: FeedbackRequest,
+    memory_service: HindsightMemoryService = Depends(get_memory_service),
+) -> FeedbackResponse:
+    """Record an applied fix and outcome (Resolved, Failed, False positive) into Hindsight."""
+    try:
+        return await memory_service.record_feedback(payload)
+    except MemoryServiceError as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from exc

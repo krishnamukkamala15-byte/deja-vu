@@ -1,14 +1,18 @@
 """Hindsight memory service wrapper for retain, recall, and duplicate-safe seeding."""
 
+from datetime import datetime, timezone
 import json
 import re
 from pathlib import Path
 from typing import Any
+from uuid import uuid4
 
 from hindsight_client import Hindsight
 
 from app.config import Settings
 from app.models import (
+    FeedbackRequest,
+    FeedbackResponse,
     GroupedIncident,
     IncidentRecord,
     RecallQueryResponse,
@@ -17,7 +21,7 @@ from app.models import (
     SeedResponse,
 )
 
-_INCIDENT_ID_RE = re.compile(r"\b(INC-\d+)\b")
+_INCIDENT_ID_RE = re.compile(r"\b(INC-[A-Z0-9]+(?:-[A-Z0-9]+)*)\b")
 _TOKEN_RE = re.compile(r"[a-z0-9][a-z0-9_-]*")
 _GENERIC_ALERT_WORDS = {
     "about", "activity", "after", "alert", "alerts", "also", "and", "anomalous",
@@ -310,6 +314,43 @@ class HindsightMemoryService:
             raise MemoryServiceError(
                 f"Failed to recall memories from Hindsight bank '{target_bank}': {exc}"
             ) from exc
+
+    async def record_feedback(self, payload: FeedbackRequest) -> FeedbackResponse:
+        """Persist an applied fix and its outcome into Hindsight with a unique incident ID."""
+        incident_id = (payload.incident_id or "").strip() or f"INC-FB-{uuid4().hex[:8].upper()}"
+        timestamp = (payload.timestamp or "").strip() or datetime.now(timezone.utc).isoformat()
+        service = (payload.service or "").strip() or "unknown-service"
+        title = (payload.title or "").strip() or f"{payload.outcome} Fix on {service}"
+        root_cause = (payload.root_cause or "").strip() or "Recorded from on-call triage feedback."
+        outcome_notes = (payload.outcome_notes or "").strip() or (
+            f"{payload.outcome}: {payload.action_taken}"
+        )
+
+        record = IncidentRecord(
+            incident_id=incident_id,
+            timestamp=timestamp,
+            title=title[:200],
+            service=service[:100],
+            severity=payload.severity,
+            alert_text=payload.alert_text,
+            root_cause=root_cause,
+            action_taken=payload.action_taken,
+            outcome=payload.outcome,
+            outcome_notes=outcome_notes,
+        )
+        retain_resp = await self.retain_incident(
+            incident=record,
+            bank_id=payload.bank_id,
+            allow_update=False,
+        )
+        return FeedbackResponse(
+            status=retain_resp.status,
+            bank_id=retain_resp.bank_id,
+            incident_id=retain_resp.document_id,
+            outcome=payload.outcome,
+            action_taken=payload.action_taken,
+            items_count=retain_resp.items_count,
+        )
 
 
 def _extract_incident_id(memory: RecalledMemory) -> str | None:
