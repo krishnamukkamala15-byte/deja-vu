@@ -18,6 +18,26 @@ from app.models import (
 )
 
 _INCIDENT_ID_RE = re.compile(r"\b(INC-\d+)\b")
+_TOKEN_RE = re.compile(r"[a-z0-9][a-z0-9_-]*")
+_GENERIC_ALERT_WORDS = {
+    "about", "activity", "after", "alert", "alerts", "also", "and", "anomalous",
+    "attempt", "attempts", "blocked", "check", "client", "clients", "code",
+    "command", "commands", "confirmed", "connection", "connections", "could",
+    "critical", "data", "detected", "during", "error", "errors", "event",
+    "events", "expected", "external", "failed", "failure", "failures", "for",
+    "from", "high", "host", "hosts", "inbound", "incident", "incidents",
+    "info", "internal", "into", "issue", "issues", "large", "last", "logs",
+    "low", "medium", "minute", "minutes", "miss", "more", "most", "multiple",
+    "new", "not", "observed", "off", "one", "only", "other", "outbound",
+    "over", "port", "possible", "prod", "rate", "recent", "repeated",
+    "request", "requests", "root", "server", "servers", "service", "services",
+    "session", "sessions", "several", "should", "since", "some", "spike",
+    "spikes", "status", "sudden", "suspicious", "system", "that", "the",
+    "their", "them", "then", "there", "these", "this", "those", "time",
+    "traffic", "two", "unexpected", "unknown", "user", "users", "using",
+    "warning", "was", "were", "what", "when", "where", "which", "while",
+    "with", "without", "zero",
+}
 _OUTCOME_BY_TAG = {
     "resolved": "Resolved",
     "failed": "Failed",
@@ -373,6 +393,47 @@ def _extract_actions_taken(items: list[RecalledMemory]) -> str:
     return "Not explicitly recalled"
 
 
+def _extract_domain_terms(text: str) -> set[str]:
+    """Extract meaningful domain, service, and attack-type tokens from text."""
+    terms: set[str] = set()
+    for token in _TOKEN_RE.findall(text.lower()):
+        candidates = [token]
+        if "-" in token:
+            candidates.extend(token.split("-"))
+        for part in candidates:
+            if part == "s3" or (len(part) >= 3 and part not in _GENERIC_ALERT_WORDS):
+                normalized = part[:-1] if len(part) > 4 and part.endswith("s") else part
+                if normalized not in _GENERIC_ALERT_WORDS:
+                    terms.add(normalized)
+    return terms
+
+
+def _is_relevant_to_alert(group: GroupedIncident, alert_text: str) -> bool:
+    """Return True if the incident shares the alert's service or >=2 attack-type domain terms."""
+    alert_lower = alert_text.lower()
+    if group.service and group.service.lower() in alert_lower:
+        return True
+
+    alert_terms = _extract_domain_terms(alert_text)
+    if not alert_terms:
+        return True
+
+    incident_blob = " ".join(
+        part
+        for part in [
+            group.title or "",
+            group.service or "",
+            group.cause,
+            group.actions_taken,
+            *group.memory_snippets,
+        ]
+        if part
+    )
+    incident_terms = _extract_domain_terms(incident_blob)
+    min_overlap = 1 if len(alert_terms) <= 3 else 2
+    return len(alert_terms & incident_terms) >= min_overlap
+
+
 def _select_top_incidents(groups: list[GroupedIncident], max_incidents: int) -> list[GroupedIncident]:
     """Keep top max_incidents while ensuring relevant Failed and False positive records are not dropped."""
     if len(groups) <= max_incidents:
@@ -404,6 +465,7 @@ def _select_top_incidents(groups: list[GroupedIncident], max_incidents: int) -> 
 def group_recalled_memories(
     memories: list[RecalledMemory],
     max_incidents: int = 3,
+    alert_text: str | None = None,
 ) -> list[GroupedIncident]:
     """Group recalled Hindsight memories by incident_id and keep the most relevant incidents."""
     if max_incidents <= 0:
@@ -470,4 +532,6 @@ def group_recalled_memories(
         )
 
     grouped.sort(key=lambda g: g.relevance_rank)
+    if alert_text:
+        grouped = [g for g in grouped if _is_relevant_to_alert(g, alert_text)]
     return _select_top_incidents(grouped, max_incidents=max_incidents)

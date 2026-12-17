@@ -153,3 +153,79 @@ def test_memory_off_receives_no_recalled_data_and_rejects_unrecalled_citations()
         assert on_data["recommendation"]["rejected_incident_ids"] == ["INC-999"]
     finally:
         app.dependency_overrides.clear()
+
+
+def test_unrelated_false_positive_is_excluded_even_when_fewer_than_3_relevant() -> None:
+    redis_alert = (
+        "Sudden Redis cache miss spike (99%) and INFO keyspace=0 on cache-prod-02; "
+        "suspicious connection on port 6379 from external IP 45.155.205.91."
+    )
+    memories = [
+        RecalledMemory(
+            id="m-003",
+            text="Root cause of INC-003 was Redis bound to public interface without ACL.",
+            type="world",
+            document_id="INC-003",
+            tags=["incident:INC-003", "outcome:resolved", "service:cache-prod-02", "severity:critical"],
+            metadata={
+                "incident_id": "INC-003",
+                "service": "cache-prod-02",
+                "severity": "critical",
+                "outcome": "Resolved",
+                "title": "Follow-up Redis Exposure Lockdown on cache-prod-02",
+                "action_taken": "Bound Redis to private VPC IP 10.0.4.12 and closed port 6379.",
+            },
+        ),
+        RecalledMemory(
+            id="m-002",
+            text="The root cause of incident INC-002 is Redis port 6379 bound to 0.0.0.0.",
+            type="world",
+            document_id="INC-002",
+            tags=["incident:INC-002", "outcome:failed", "service:cache-prod-02", "severity:critical"],
+            metadata={
+                "incident_id": "INC-002",
+                "service": "cache-prod-02",
+                "severity": "critical",
+                "outcome": "Failed",
+                "title": "Unauthenticated Redis FLUSHALL on cache-prod-02",
+                "action_taken": "Restarted Redis service without changing bind address.",
+            },
+        ),
+        RecalledMemory(
+            id="m-004",
+            text="The root cause of the spike was a scheduled nightly dbt/Snowflake backfill job.",
+            type="world",
+            document_id="INC-004",
+            tags=["incident:INC-004", "outcome:false_positive", "service:analytics-worker-03", "severity:medium"],
+            metadata={
+                "incident_id": "INC-004",
+                "service": "analytics-worker-03",
+                "severity": "medium",
+                "outcome": "False positive",
+                "title": "Large S3 Outbound Transfer from analytics-worker-03",
+                "action_taken": "Verified IAM role ARN matched role/analytics-nightly-sync.",
+            },
+        ),
+        RecalledMemory(
+            id="m-010",
+            text="GitHub event cache and forks retained the IAM key after force push.",
+            type="world",
+            document_id="INC-010",
+            tags=["incident:INC-010", "outcome:failed", "service:iam-prod", "severity:critical"],
+            metadata={
+                "incident_id": "INC-010",
+                "service": "iam-prod",
+                "severity": "critical",
+                "outcome": "Failed",
+                "title": "AWS IAM Key Exposed in GitHub Commit",
+                "action_taken": "Rewrote git history without deactivating key in IAM.",
+            },
+        ),
+    ]
+
+    grouped = group_recalled_memories(memories, max_incidents=3, alert_text=redis_alert)
+    ids = [g.incident_id for g in grouped]
+
+    assert ids == ["INC-003", "INC-002"]
+    assert "INC-004" not in ids
+    assert "INC-010" not in ids

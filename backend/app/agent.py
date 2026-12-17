@@ -186,7 +186,11 @@ class TriageAgentService:
                 query=alert_text,
                 bank_id=resolved_bank_id,
             )
-            grouped_incidents = group_recalled_memories(recall_resp.results, max_incidents=3)
+            grouped_incidents = group_recalled_memories(
+                recall_resp.results,
+                max_incidents=3,
+                alert_text=alert_text,
+            )
             messages = _build_memory_on_messages(alert_text, grouped_incidents)
         else:
             messages = _build_memory_off_messages(alert_text)
